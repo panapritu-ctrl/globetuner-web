@@ -154,6 +154,7 @@ def shell(title, desc, canonical, body, extra_ld=""):
     <a href="/">Home</a><span>·</span>
     <a href="/countries/">All countries</a><span>·</span>
     <a href="/genres/">All genres</a><span>·</span>
+    <a href="/privacy/">Privacy</a><span>·</span>
     <a href="{PLAY}" target="_blank" rel="noopener">Android app</a>
   </p>
 </footer>
@@ -434,6 +435,9 @@ def main():
         urls.append(canon)
 
     # ---------- sitemap ----------
+    # The privacy policy is hand-written rather than generated, but it still
+    # belongs in the sitemap -- Play links to it, so it needs to be indexable.
+    urls.append(BASE + "/privacy/")
     entries = "\n".join(
         f"  <url><loc>{u}</loc><changefreq>weekly</changefreq>"
         f"<priority>{'1.0' if u == BASE + '/' else '0.7'}</priority></url>" for u in urls)

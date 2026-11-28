@@ -23,6 +23,8 @@ import json
 import re
 import unicodedata
 import shutil
+from collections import Counter
+from datetime import date
 from collections import defaultdict
 from pathlib import Path
 
@@ -30,6 +32,9 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 BASE = "https://globetuner-web.pages.dev"
 PLAY = "https://play.google.com/store/apps/details?id=com.globetuner.radio"
+OG_IMAGE = BASE + "/img/og.png"
+TODAY = date.today().isoformat()
+FEATURED_URLS = set()
 
 STATION_PAGE_CAP = 300          # widen once the domain has crawl history
 MAX_LISTED = 80                 # stations rendered per country/genre page
@@ -125,6 +130,12 @@ def shell(title, desc, canonical, body, extra_ld=""):
 <meta property="og:title" content="{esc(title)}">
 <meta property="og:description" content="{esc(desc)}">
 <meta property="og:url" content="{canonical}">
+<meta property="og:site_name" content="Globe Tuner">
+<meta property="og:image" content="{OG_IMAGE}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="{OG_IMAGE}">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Sora:wght@500;600;700&display=swap" rel="stylesheet">
@@ -164,6 +175,77 @@ def shell(title, desc, canonical, body, extra_ld=""):
 """
 
 
+def join_words(xs):
+    xs = [x for x in xs if x]
+    if len(xs) <= 1:
+        return "".join(xs)
+    return ", ".join(xs[:-1]) + " and " + xs[-1]
+
+
+def top(values, n, skip=()):
+    skip = {v.lower() for v in skip}
+    c = Counter(v.strip() for v in values if v and v.strip() and v.strip().lower() not in skip)
+    return [v for v, _ in c.most_common(n)]
+
+
+def good_picks(items, n=3):
+    """Readable station names to suggest: start with a letter, not too long,
+    not shouting in capitals. Falls back to the first names if too few."""
+    out, firsts = [], set()
+    # Hand-picked (featured) stations first, then the rest in list order.
+    # Spread the picks across the (alphabetical) list so they aren't all "A…".
+    step = max(1, len(items) // 7)
+    spread = items[step // 2::step]
+    items = sorted(spread + items, key=lambda s: s.get("u") not in FEATURED_URLS)
+    for s in items:
+        t = (s.get("t") or "").strip()
+        if (re.match(r"^[^\W\d_]", t) and 3 <= len(t) <= 32 and not t.isupper()
+                and not re.search(r"sex|xxx|adult|porn|erotic", t, re.I)):
+            first = t.split()[0].lower()
+            if first not in firsts:
+                out.append(t)
+                firsts.add(first)
+        if len(out) == n:
+            break
+    return out
+
+
+def clean_place(place, country):
+    # "Tamil Nadu, India" -> "Tamil Nadu"; a bare country name is dropped.
+    p = place.strip()
+    if "," in p:
+        p = p.rsplit(",", 1)[0].strip()
+    elif p.lower() in (country.lower(), "the united states of america"):
+        p = ""
+    return p[:1].upper() + p[1:] if p else ""
+
+
+def country_summary(name, items):
+    """A short paragraph built from this country's own station data."""
+    genres = top(((s.get("g") or "").split(",")[0] for s in items), 3, skip=("music", "radio", name))
+    places = top((clean_place(s.get("l") or "", name) for s in items), 3, skip=(name,))
+    picks = good_picks(items)
+    parts = [f"Our {esc(name)} list has {len(items)} live stations."]
+    if genres:
+        parts.append(f"The most common formats are {esc(join_words(genres))}.")
+    if places:
+        parts.append(f"Stations come from places including {esc(join_words(places))}.")
+    if picks:
+        parts.append(f"Good places to start: {esc(join_words(picks))}.")
+    return " ".join(parts)
+
+
+def genre_summary(name, items, country_name):
+    where = top((country_name.get(s.get("c"), "") for s in items), 3)
+    picks = good_picks(items)
+    parts = [f"{len(items)} {esc(name.lower())} stations are listed here."]
+    if where:
+        parts.append(f"Most of them broadcast from {esc(join_words(where))}.")
+    if picks:
+        parts.append(f"Try {esc(join_words(picks))} to start.")
+    return " ".join(parts)
+
+
 def station_list_html(stations, link_pages):
     """Render stations as real anchors when they have their own page, plain
     items otherwise -- a link that goes nowhere is worse than no link."""
@@ -200,6 +282,7 @@ def main():
     # pick the station pages: spread across countries so the set isn't all
     # from whichever country happens to have the most entries
     featured = json.loads((DATA / "featured.json").read_text(encoding="utf-8"))
+    FEATURED_URLS.update(s["u"] for s in featured)
     chosen, per_cc = [], defaultdict(int)
     for s in featured:
         if len(chosen) >= STATION_PAGE_CAP:
@@ -271,6 +354,7 @@ def main():
     <h1>{flag(cc)} Radio Stations in {esc(name)}</h1>
     <p class="hero-sub">Stream <strong>{len(items)}</strong> live radio stations from
     {esc(name)} free in your browser — music, news, talk and sport. No sign-up, no download.</p>
+    <p class="hero-sub">{country_summary(name, items)}</p>
   </section>
   <section class="panel">
     <div class="panel-head"><h2>Stations you can play now</h2></div>
@@ -298,6 +382,7 @@ def main():
     gdir = ROOT / "genre"
     gdir.mkdir()
     all_st = [s for items in by_cc.values() for s in items]
+    country_name = {c["c"]: (c["n"] or c["c"]) for c in countries}
     for g in genres:
         name = g["g"]
         needle = name.lower()
@@ -314,6 +399,7 @@ def main():
     <h1>{esc(name)} Radio Stations</h1>
     <p class="hero-sub">Live {esc(name.lower())} radio from around the world, streaming free
     in your browser. No sign-up, no download.</p>
+    <p class="hero-sub">{genre_summary(name, items, country_name)}</p>
   </section>
   <section class="panel">
     <div class="panel-head"><h2>Stations you can play now</h2></div>
@@ -439,7 +525,7 @@ def main():
     # belongs in the sitemap -- Play links to it, so it needs to be indexable.
     urls.append(BASE + "/privacy/")
     entries = "\n".join(
-        f"  <url><loc>{u}</loc><changefreq>weekly</changefreq>"
+        f"  <url><loc>{u}</loc><lastmod>{TODAY}</lastmod><changefreq>weekly</changefreq>"
         f"<priority>{'1.0' if u == BASE + '/' else '0.7'}</priority></url>" for u in urls)
     (ROOT / "sitemap.xml").write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n'
